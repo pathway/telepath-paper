@@ -19,7 +19,7 @@ Telepath is an offline reinforcement learning system, built by one author over t
 | Ensembles | Ensembles of offline agents, combined by mean, median, maximum or minimum of Q-values; measured gains on LunarLander | `ensemble_agent.py`, `notebooks/ensemble_analysis_01.ipynb` |
 | Batch-constrained learning | Study of discrete and continuous BCQ (2020); design of a batch-constrained QR-DQN with an imitation head (2021) | `telepath-bcq`; `stable-baselines3-contrib-telepath`, branch `bc_qrdqn` |
 | Distributional agents | Offline QR-DQN in PyTorch, with double Q-learning; Batch QR-DQN on Stable-Baselines3; risk-sensitive decision rules by quantile | `fqf-iqn-qrdqn.pytorch`; `stable-baselines3-contrib-telepath`; `telepath-core-dirty`, branch `qrdqn` |
-| Learned models | a learned dynamics model (world model) ("deepgym") for training and evaluating agents offline | `telepath-core-dirty`, branches `deepgym_exp1` to `exp3` |
+| Learned models | A learned dynamics model (world model) ("deepgym") for training and evaluating agents offline | `telepath-core-dirty`, branches `deepgym_exp1` to `exp3` |
 | Data | Replay buffers for data larger than memory (chunked CSV, columnar), with storage benchmarks | `ext_replay.py`, `workbench/compare_buffers.py` |
 | System | Specs, data-preparation DSL, engines, prediction, explanation, parallel runs, run logs, controller, deployment, releases | `telepath-core` |
 
@@ -76,7 +76,7 @@ Distributional agents learn the distribution of return rather than its mean [3, 
 
 In February 2021 the author began combining the two lines: a QR-DQN whose action choice is constrained to actions supported by the data, as in discrete BCQ [12]. The design (`stable-baselines3-contrib-telepath`, branch `bc_qrdqn`, `policies_bc.py`) gives the quantile network a shared torso with two heads: the quantile head, and an imitation head (`i_values`) that models the behaviour policy. In discrete BCQ, actions whose imitation probability is low relative to the most likely action are excluded from the maximisation; here the same filter would act on the quantile-based Q-values. The agent class, the two-head network design and a hook for a discount schedule are written; the imitation loss and the action filter were the next steps when the branch stopped. Combining distributional value estimates with a batch constraint unites the two remedies for offline learning that the literature had separated: distributional and ensemble estimates [18] and policy constraints [5, 16, 17].
 
-### 3.8 a learned dynamics model (world model)
+### 3.8 A learned dynamics model (world model)
 
 "Deepgym" learns a model of the logged process: a network that predicts the next observation, the reward and the end of an episode from an observation and an action (two layers of 1,024 units; mean-squared error for observation and reward, cross-entropy for episode end), wrapped as a gym environment whose episodes start from states sampled from the replay (branches `deepgym_exp1` to `exp3`). After a failed first attempt and a crash, the third iteration trained and ran ("deepgym lives", 2020-12-29); later work added start-state sampling and model storage. The design note sets two uses: training an agent on the model and comparing it with training on the real environment, and using the model to evaluate a policy before deployment, a form of model-based off-policy evaluation; and it proposes structured and stochastic models (predicting intermediate events, VAEs, sum-product networks) and multi-step losses.
 
