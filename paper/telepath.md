@@ -9,7 +9,7 @@ Public code: [github.com/pathway/telepath-core](https://github.com/pathway/telep
 
 ## Abstract
 
-Telepath is an offline reinforcement learning system, built by one author over two years, that learns decision policies from logs of past decisions. Its research line moved from staged DQN experiments, which exposed the limits of online agents on fixed data, to a batch DQN trained only on logged transitions, with a penalty that controls Q-value divergence; to replay storage for logged data larger than memory; to ensembles of offline agents, which on LunarLander outperformed every individual member; to a study of batch-constrained Q-learning (BCQ) [5, 12]; to offline distributional agents (QR-DQN [3]) with risk-sensitive decision rules; and to the design of a batch-constrained distributional agent that combines a quantile head with a BCQ-style imitation head. A learned dynamics model (world model) was built as a step toward training and evaluating agents without the real process. Around these agents the author built a complete system: versioned specification files that define every run, a domain-specific language (DSL) for data preparation, applied identically at training and prediction time, an engine interface over several agent families, prediction with Q-values, explanation of policies and of differences between agents by decision trees, parallel training with unique agent identities, run logs, a controller for AWS Batch, local Docker and shell, a system-check container, continuous integration, documentation, and versioned releases up to 0.8.1.15. Design notes extend the system toward directed exploration, fairness across user segments, planning, causal uplift and the automation of experiments.
+Telepath is an offline reinforcement learning system, built by one author over two years, that learns decision policies from logs of past decisions. Its research line moved from staged DQN experiments, which exposed the limits of online agents on fixed data, to a batch DQN trained only on logged transitions, with a penalty that controls Q-value divergence; to high-performance replay buffers for logged data larger than memory; to ensembles of offline agents, which on LunarLander outperformed every individual member; to a study of batch-constrained Q-learning (BCQ) [5, 12]; to offline distributional agents (QR-DQN [3]) with risk-sensitive decision rules; and to the design of a batch-constrained distributional agent that combines a quantile head with a BCQ-style imitation head. A learned dynamics model (world model) was built as a step toward training and evaluating agents without the real process. Around these agents the author built a complete system: versioned specification files that define every run, a domain-specific language (DSL) for data preparation, applied identically at training and prediction time, an engine interface over several agent families, prediction with Q-values, explanation of policies and of differences between agents by surrogate decision trees, parallel training with unique agent identities, run logs, a controller for AWS Batch, local Docker and shell, a system-check container, continuous integration, documentation, and versioned releases up to 0.8.1.15. Design notes extend the system toward directed exploration, fairness across user segments, planning, causal uplift and the automation of experiments.
 
 ## 1 Contributions
 
@@ -20,7 +20,7 @@ Telepath is an offline reinforcement learning system, built by one author over t
 | Batch-constrained learning | Study of discrete and continuous BCQ (2020); design of a batch-constrained QR-DQN with an imitation head (2021) | `telepath-bcq`; `stable-baselines3-contrib-telepath`, branch `bc_qrdqn` |
 | Distributional agents | Offline QR-DQN in PyTorch, with double Q-learning; Batch QR-DQN on Stable-Baselines3; risk-sensitive decision rules by quantile | `fqf-iqn-qrdqn.pytorch`; `stable-baselines3-contrib-telepath`; `telepath-core-dirty`, branch `qrdqn` |
 | Learned models | A learned dynamics model (world model) ("deepgym") for training and evaluating agents offline | `telepath-core-dirty`, branches `deepgym_exp1` to `exp3` |
-| Data | Replay buffers for data larger than memory (chunked CSV, columnar), with storage benchmarks | `ext_replay.py`, `workbench/compare_buffers.py` |
+| Data | High-performance replay buffers for data larger than memory: raw in-memory sampling, chunked CSV, memory-mapped columnar storage with windowed sampling; benchmarks of formats, window and batch sizes | `ext_replay.py`, `chunk_sampler.py`, `workbench/` |
 | System | Specs, data-preparation DSL, engines, prediction, explanation, parallel runs, run logs, controller, deployment, releases | `telepath-core` |
 
 ## 2 Problem
@@ -39,9 +39,34 @@ To learn from stored experience, the author first trained DQN [1] agents in stag
 
 **BatchDQN** implements that plan. The first version (April 2020) extended Stable Baselines [11] so the replay buffer persists across calls. The author then ported it to Stable-Baselines3 [2] (May 2020), with a `learn_batch` method that performs gradient steps from the buffer with no environment interaction and exploration fixed at zero, and rebased it onto newer Stable-Baselines3 releases as they appeared (August 2020, January 2021). In October 2020 he added a penalty on the magnitude of the largest predicted Q-value in each minibatch, `1e-3 |max Q| + 1e-9 (max Q)^2`, to the Huber TD loss, to control the Q-value divergence typical of offline training (`batch_dqn.py:167-168, 229-234`). BatchDQN logs about twenty minibatch statistics, including Q-values and target Q-values per action, which makes divergence visible during training. A test environment, `BatchGym`, produces Q-value explosion when an action never appears in the data (`telepath_gym/batch_gym.py`).
 
-### 3.3 Replay storage for logged data
+### 3.3 High-performance replay buffers for large logged data sets
 
-Logged data sets can exceed memory. The author built replay buffers that share one sampling interface (`ext_replay.py`): a pandas buffer with one column per observation dimension that reads a CSV in chunks of 100,000 rows, and a memory-mapped columnar buffer (vaex). Notes in the buffer code record about 4 ms to read the replay from Arrow against about 26 s from CSV, and a workbench script compares Arrow, HDF5 and Parquet on a 3.4-million-row CartPole replay (`ext_replay.py`, `workbench/compare_buffers.py`). Sampling raw minibatches of 1,000 transitions 100,000 times took 4.8 s, faster than the library's standard sampler (`notebooks/replay_timer_01`).
+Offline RL on business logs needs a replay buffer that holds millions of logged transitions, possibly more than fit in memory, and still serves minibatches fast enough that sampling does not dominate training. Stable-Baselines3's replay buffer is an in-memory array built for online agents. Between May and October 2020 the author designed, measured and replaced it with a family of buffers that share one sampling interface (`ext_replay.py`, `chunk_sampler.py`).
+
+**Shared interface.** Every buffer derives from one base class with a field map (observation, next-observation, action, reward, done, trajectory and step columns) and exposes `sample(batch_size)`, returning the same structure as Stable-Baselines3's replay samples. BatchDQN therefore trains from any buffer unchanged: the buffer is swapped in after the agent is built. Read and write buffer types are configured separately.
+
+**Designs.**
+
+| Buffer | Design | Optimises | Dates |
+|---|---|---|---|
+| In-memory, raw path | `copy_from` and `_get_samples_raw` added to the library buffer; returns arrays without tensor conversion or normalisation | sampling speed in memory | May 2020 |
+| `PdFrameBuffer` | pandas frame, one cell per field | first file-backed buffer; row-wise inserts proved slow | Jun 2020 |
+| `PdPlainBuffer` | pandas, one column per observation dimension; lazy inserts collected in a list and built into a frame once; chunked CSV reading with wrap-around; random or sequential sampling within a chunk; in-memory or file source | data larger than memory; fast bulk inserts | Aug to Oct 2020 |
+| `VxBuffer` with `ChunkSampler` | vaex memory-mapped columnar frame; a sampler walks fixed windows of the file and draws a set number of minibatches per window; tensors built directly on the GPU; shuffling, normalisation and trajectory ordering | very large files; sampling cost independent of file size | Aug to Oct 2020 |
+
+The lazy-insert change turned the transfer of a full replay into the buffer from row-by-row appends into one bulk build. The chunk size was raised from 10,000 to 100,000 rows for large CSVs, and sampling within a chunk was made random, with a limit on draws per chunk before the next read (September 2020). In October 2020 the buffer code was split into reader, lazy-reader and spec mixins.
+
+**Measurements.** In memory, on CartPole with BatchDQN (`notebooks/replay_timer_01`): 10,000 inserts took 69.5 ms (the code notes 1 million inserts in about 6 s); 100,000 raw samples of 1,000 transitions took 4.8 s, against 9.5 s for 100,000 standard samples of 1,000 (1.3 s against 5.8 s for batches of 100). For file formats, on a 3.4-million-row replay (`workbench/compare_buffers.py`, notes in `ext_replay.py`): opening the file took about 26 s for CSV, 7 ms for HDF5 and 4 ms for Arrow, and drawing 500 samples at random across the file took about 6 s for CSV and HDF5 and 580 ms for Arrow; Parquet failed. Sampling inside a window of the file was fast in every format, and its cost depended on the window, not the batch (`workbench/compare_buffers_02.py`, milliseconds per 100 minibatches):
+
+| Window (rows) | Batch 16 | Batch 64 | Batch 256 | Batch 2,048 |
+|---|---|---|---|---|
+| 10,000 | 236 | 244 | 245 | 241 |
+| 100,000 | 359 | 381 | 346 | 358 |
+| 1,000,000 | 2,224 | 2,205 | 2,407 | 2,294 |
+
+This result is the basis of the windowed `ChunkSampler`: drawing many minibatches from a bounded window keeps the cost per minibatch roughly constant as the file grows. For tests at scale the author built synthetic replay generators producing 10^5, 10^6 and 10^7 rows (9.4 MB, 100 MB and 1.1 GB) and concatenated files beyond that; Dask and PyTables were also evaluated (`workbench/compare_dask_01.py`, `compare_pytables_01.py`). BatchDQN logs sampling time and iteration time per step, so buffer cost is visible during training.
+
+**Related performance work.** One million predictions took 16 to 23 minutes on one GPU workstation; ensemble inference cost 0.3 ms for one member and 1.9 ms for ten on a CPU. Design notes plan deep-batch prediction and parallel prediction processes (`design/pred_faster.md`) and inputs at larger scale: very large CSVs, Parquet and multiple input files (`design/scale.md`). The documentation advises 16-bit floats and 32-bit integers in preparation to reduce memory.
 
 ### 3.4 Ensembles of offline agents
 
@@ -104,7 +129,7 @@ In February 2021 the author began combining the two lines: a QR-DQN whose action
 
 **Engines.** In December 2020 the agent code became an abstract agent class with one implementation per engine, selected by family and species (`sbl3 / dqn`, `distrib / qr`), each with offline and online modes (`telepath_agent_select.py`).
 
-**Prediction and explanation.** `predict` writes actions and, on request, Q-values, Q-value differences and their summaries for one or several agents. `explain` fits decision trees of increasing depth to a policy's output and prints them as rules; `explain_diff` explains the difference between two agents in the same way. Design notes extend this to single-decision explanations, Shapley values, manually approved trees, and policy explanation by clustering and by ablating inputs.
+**Prediction and explanation.** `predict` writes actions and, on request, Q-values, Q-value differences and their summaries for one or several agents. `explain` fits surrogate decision trees of increasing depth to a policy's output, an interpretable approximation of the policy, and prints them as rules; `explain_diff` explains the difference between two agents in the same way. Design notes extend this to single-decision explanations, Shapley values, manually approved trees, and policy explanation by clustering and by ablating inputs.
 
 **Parallel runs and records.** An `AGENTID` placeholder gives every agent a unique identifier, and `procx` runs many training commands in parallel, for ensembles, seed studies and hyperparameter search. Every command writes a JSON run log, locally or to S3.
 
