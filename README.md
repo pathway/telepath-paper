@@ -1,6 +1,6 @@
 # Telepath: offline reinforcement learning from decision logs
 
-A write-up of **Telepath**, an offline reinforcement learning system built by Robin Ranjit Singh Chauhan in 2019 to 2021. It covers the research line (BatchDQN, offline ensembles, batch-constrained Q-learning, offline distributional agents, a batch-constrained QR-DQN design and a learned environment model) and the system built around it.
+A write-up of **Telepath**, an offline reinforcement learning system built by Robin Ranjit Singh Chauhan in 2019 to 2021. It covers the research line (BatchDQN, offline ensembles, batch-constrained Q-learning, offline distributional agents, a batch-constrained QR-DQN design and a learned dynamics model (world model)) and the system built around it.
 
 - **Paper (PDF):** [paper/telepath.pdf](paper/telepath.pdf)
 - **Paper (Markdown, the source):** [paper/telepath.md](paper/telepath.md)
